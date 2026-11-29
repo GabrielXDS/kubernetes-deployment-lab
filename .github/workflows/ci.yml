@@ -1,0 +1,27 @@
+name: Kubernetes integration
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  cluster:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: delivery
+      - uses: azure/setup-helm@v4
+      - run: helm lint ./chart
+      - run: helm upgrade --install web ./chart --wait --timeout 180s
+      - name: Verify HTTP
+        run: |
+          kubectl port-forward svc/web 8080:80 > /tmp/forward.log 2>&1 &
+          curl --fail --retry 15 --retry-all-errors --retry-delay 2 http://localhost:8080/
+      - name: Scale and rollback
+        run: |
+          helm upgrade web ./chart --set replicaCount=3 --wait --timeout 180s
+          test "$(kubectl get deploy web -o jsonpath='{.status.readyReplicas}')" = 3
+          helm rollback web 1 --wait --timeout 180s
+          test "$(kubectl get deploy web -o jsonpath='{.status.readyReplicas}')" = 2
+      - if: failure()
+        run: kubectl get pods -o wide && kubectl describe deployment web
